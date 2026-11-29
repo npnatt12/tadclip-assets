@@ -1,11 +1,11 @@
 {
  "month": "2026-11",
- "url": "https://github.com/npnatt12/tadclip-assets/releases/download/v0.5.0-rc3.17/tadclip-v0.5.0-rc3.17.tgz.enc",
- "iv": "13ab4e53ca2f31a9d7dbd389289de00e",
- "sha256": "31fa361318d954d567ef4ee1f35a55e3020577c206f7c794bef6d3906ba2f4ab",
- "version": "v0.5.0-rc3.17",
- "source_commit": "540cf5defe0cef913d1d263ec2b5c2e00c7f943d",
- "source_tree": "6e2d368be06139a919a3044eee873a159878ca97",
- "ciphertext_sha256": "cdbedbc619d784c815eaea96d5d2f8818519476beba1ac2944abe8c2e01b25d4",
- "size": 27269680
+ "url": "https://github.com/npnatt12/tadclip-assets/releases/download/v0.5.0-rc3.18/tadclip-v0.5.0-rc3.18.tgz.enc",
+ "iv": "b5e08ad44d79c1331ce9a9ed31cf60fe",
+ "sha256": "7c8c8e3e6faac35692e63ee58ae5863356c858a1a641f5ad8215f2e38b8f9699",
+ "version": "v0.5.0-rc3.18",
+ "source_commit": "e13444cfb476f01a9b2419ecf63f19a41ddd84f1",
+ "source_tree": "642e99ce1e250daa54dc857c0c76fe680aac81b2",
+ "ciphertext_sha256": "7fa2793a120cfb402f324a7d57ccb024036a1b648c8db57169078c210f922ada",
+ "size": 27377504
 }

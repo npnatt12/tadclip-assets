@@ -8,7 +8,60 @@ $ErrorActionPreference = 'Stop'
 $Gate = if ($env:TADCLIP_GATE) { $env:TADCLIP_GATE } else { 'https://script.google.com/macros/s/AKfycbxXamYyB1J4OK5soi3HYRau9bkKvSpzZuVZzevri_w09xKLPhL6OgvE4uG8lznqbOi4/exec' }
 $Meta = if ($env:TADCLIP_META) { $env:TADCLIP_META } else { 'https://raw.githubusercontent.com/npnatt12/tadclip-assets/main/release.json' }
 $Cfg = Join-Path $env:APPDATA 'TadClip'
-function Fail($m) { $global:LASTEXITCODE = 1; Write-Host ''; Write-Host ([char]0x2717 + ' ' + $m) }   # then 'return 1': exit would close the buyer's window (irm | iex)
+function Fail($m) { $global:LASTEXITCODE = 1; Write-Host ''; Write-Host ([char]0x2717 + ' ' + $m); Status 'failed' $m }   # then 'return 1': exit would close the buyer's window (irm | iex)
+# 28 Nov: an AI app starts this install and can't see a window it opened, so every stage is also written to one small file
+# it can read: %APPDATA%\TadClip\install-status.json (Mac: ~/.config/tadclip/install-status.json, same fields). Never the
+# code. state: waiting-for-code | installing | installed | not-ready | failed
+$St = Join-Path $Cfg 'install-status.json'; $step = 'start'; $version = ''; $badFile = ''; $logW = "$env:TADCLIP_WINDOW_LOG"; $mf = @{ state = '' }
+function Status($state, $reason = '', $ready = '') { try {
+  New-Item -ItemType Directory -Force -Path $Cfg | Out-Null
+  $j = [ordered]@{ state = $state; version = "$version"; step = "$step"; file = "$badFile"; reason = "$reason"; manifest = $mf.state; log = "$logW"; ready = "$ready"; updated = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } | ConvertTo-Json -Compress
+  [IO.File]::WriteAllText("$St.tmp", $j, (New-Object Text.UTF8Encoding $false)); Move-Item -Force -LiteralPath "$St.tmp" -Destination $St } catch {} }
+# the package's own file list (tools/release/manifest.py): every listed file missing, changed or unreadable under $dir
+function Verify($dir) {
+  $m = Join-Path $dir '.tadclip-manifest'; $bad = New-Object Collections.Generic.List[string]; $n = 0
+  if (-not (Test-Path -LiteralPath $m)) { return @('.tadclip-manifest') }
+  foreach ($line in [IO.File]::ReadAllLines($m, (New-Object Text.UTF8Encoding $false))) {
+    if (-not $line.StartsWith('F ')) { continue }; $n++
+    $rel = $line.Substring(67); $h = try { Hash (Join-Path $dir ($rel -replace '/', '\')) } catch { 'unreadable' }   # a quarantined file can't be opened
+    if ($h -ne $line.Substring(2, 64)) { $bad.Add($rel) }
+  }
+  if (-not $n) { $bad.Add('.tadclip-manifest') }
+  return $bad.ToArray()
+}
+# 27 Nov: Windows Security (Defender) refused a package file during the copy, and the buyer saw only "line 189". Name it.
+# Never tell the buyer to turn protection off: the team replaces the file.
+function Virus($e) { "$($e.Exception.Message)" -match 'virus|unwanted software|ไวรัส' -or (($e.Exception.HResult -band 0xFFFF) -in 225, 226) }
+function Whole($dir, $what, $errs) {
+  # this installer is shared by every release: a package from before the list (rc3.17 and older, a rollback) installs
+  # unchecked, with a note; a list that is there but doesn't match the files stops the install
+  if (-not (Test-Path -LiteralPath (Join-Path $dir '.tadclip-manifest'))) {
+    if ($mf.state -ne 'absent') { $mf.state = 'absent'; Write-Host 'หมายเหตุ: แพ็กเกจรุ่นนี้ไม่มีรายการไฟล์ จึงไม่ได้ตรวจไฟล์ทีละไฟล์ · note: this package has no file list (.tadclip-manifest): files not checked' }
+    # round 2: with no list, Copy-Item's own errors are the only evidence, and a half copy must never go live (the tidy
+    # step would then rotate the good version out): any error stops here, before the switch, naming the file
+    $real = @($errs | Where-Object { $_ }); if (-not $real.Count) { return $true }
+    $bad = @($real | ForEach-Object { $p = "$($_.TargetObject)"; if ($p) { $p.Replace("$T\src\", '').Replace("$dir\", '') } else { ("$($_.Exception.Message)" -replace '\s+', ' ').Trim() } })
+  } else {
+    $bad = @(Verify $dir); if (-not $bad.Count) { $mf.state = 'checked'; return $true }
+  }
+  $badFile = $bad[0]; $hit = @($errs | Where-Object { $_ -and (Virus $_) })
+  $bad | Select-Object -First 20 | ForEach-Object { Write-Host ('  ' + [char]0x2717 + ' ' + $_) }
+  if ($hit.Count) {
+    $tgt = "$($hit[0].TargetObject)"; if ($tgt) { $badFile = (Split-Path -Leaf $tgt) }
+    Fail ('Windows Security บล็อกไฟล์ {0} ของ CraftCut รุ่นเดิมยังอยู่ ส่งบรรทัดนี้ให้ทีมในกลุ่ม LINE (ไม่ต้องปิดการป้องกัน ทีมจะแก้ไฟล์นั้นให้) · Windows Security blocked {0}: send this line to the team in LINE' -f $badFile)
+  } else {
+    # what Copy-Item itself said (a file in use, a full disk), with the usual advice
+    $other = @($errs | Where-Object { $_ } | Select-Object -First 1)
+    if ($other.Count) {
+      $why = ("$($other[0].Exception.Message)" -replace '\s+', ' ').Trim(); Write-Host "สาเหตุ · reason: $why"
+      if ($why -match 'being used by another process|Access to the path .* is denied|ใช้งานอยู่') { Write-Host 'ปิดหน้าต่าง CraftCut และ File Explorer / PowerShell ที่เปิดโฟลเดอร์ tadclip อยู่ แล้ววางคำสั่งเดิมอีกครั้ง · close CraftCut and any window open in the tadclip folder, then paste the line again' }
+      if ($why -match 'not enough space|disk is full|พื้นที่') { Write-Host 'พื้นที่ไม่พอ ลบไฟล์ที่ไม่ใช้แล้ววางคำสั่งเดิมอีกครั้ง · the disk is full' }
+    }
+    $more = if ($bad.Count -gt 1) { ' และอีก {0} ไฟล์' -f ($bad.Count - 1) } else { '' }
+    Fail ('ไฟล์ของ CraftCut {0}ไม่ครบ: {1}{2} รุ่นเดิมยังอยู่ วางคำสั่งเดิมอีกครั้ง ถ้ายังไม่ได้ ส่งบรรทัดนี้ในกลุ่ม LINE · package file missing or changed: {1}' -f $what, $badFile, $more)
+  }
+  return $false
+}
 function Hex($s) { [byte[]]($s -split '(..)' | Where-Object { $_ } | ForEach-Object { [Convert]::ToByte($_, 16) }) }
 
 # Target-volume check before saving credentials or downloading anything.
@@ -79,7 +132,31 @@ if (-not (Test-Path -LiteralPath "$Cfg\consent")) { Write-Host ''; Write-Host $p
 # Thai digits to 0-9, then keep only A-Z 0-9 and "-": drops spaces and the zero-width/nbsp characters LINE pastes
 function Clean($s) { (-join ("$s".ToCharArray() | ForEach-Object { if ($_ -ge [char]0x0E50 -and $_ -le [char]0x0E59) { [char](48 + [int]$_ - 0x0E50) } else { $_ } }) -replace '[^A-Za-z0-9-]', '').ToUpper() }
 $bad = 'รหัสไม่ถูกต้อง ตรวจรหัสที่ได้ทาง LINE แล้วลองใหม่ (คัดลอกทั้งบรรทัด ขึ้นต้นด้วย TC1-)'
-if (-not $code) {   # an agent has no console to ask in; never paste the code into a chat
+# 28 Nov: in class an AI app (Codex, Claude) runs the line and has no console to ask in. Then this opens ONE PowerShell
+# window that runs the same installer (the same irm | iex, no hidden window, no execution-policy change): the buyer pastes
+# the code there and the app reads install-status.json. TADCLIP_WINDOW=1 opens it even from a console, =0 never.
+# TADCLIP_WINDOW_OPEN: a script that opens it instead (tests and CI only).
+if (-not $code -and -not $env:TADCLIP_IN_WINDOW -and $env:TADCLIP_WINDOW -ne '0' -and ($env:TADCLIP_WINDOW -eq '1' -or [Console]::IsInputRedirected)) {
+  $self = if ($env:TADCLIP_SELF) { $env:TADCLIP_SELF } else { 'https://raw.githubusercontent.com/npnatt12/tadclip-assets/main/install.ps1' }
+  $logs = Join-Path $env:LOCALAPPDATA 'TadClip\Logs'; New-Item -ItemType Directory -Force -Path $logs | Out-Null
+  $logW = Join-Path $logs ('install-window-{0:yyyyMMdd-HHmmss}.log' -f (Get-Date))
+  $q = { param($v) "'" + ($v -replace "'", "''") + "'" }
+  $get = if (Test-Path -LiteralPath $self) { 'Get-Content -Raw -Encoding UTF8 -LiteralPath ' + (& $q $self) } else { 'Invoke-RestMethod ' + (& $q $self) }
+  $cmd = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Start-Transcript -LiteralPath ' + (& $q $logW) + ' | Out-Null; ' + $get + ' | Invoke-Expression; Stop-Transcript | Out-Null; Write-Host; Write-Host ' + (& $q 'ปิดหน้าต่างนี้ได้ แล้วกลับไปที่แอป AI · you can close this window')
+  $step = 'window'; Status 'waiting-for-code' 'เปิดหน้าต่างติดตั้งแล้ว รอวางรหัส'
+  $env:TADCLIP_IN_WINDOW = '1'; $env:TADCLIP_WINDOW_LOG = $logW   # the window inherits these (and TADCLIP_GATE/META/... in tests)
+  try {
+    if ($env:TADCLIP_WINDOW_OPEN) { & $env:TADCLIP_WINDOW_OPEN $cmd }
+    else { Start-Process -FilePath 'powershell.exe' -ArgumentList ('-NoProfile -NoExit -Command "' + $cmd + '"') | Out-Null }
+  } catch { Fail 'เปิดหน้าต่าง PowerShell ไม่ได้: เปิด PowerShell เองแล้ววางบรรทัดติดตั้งอีกครั้ง'; return 1 }
+  finally { Remove-Item Env:TADCLIP_IN_WINDOW, Env:TADCLIP_WINDOW_LOG -ErrorAction SilentlyContinue }
+  Write-Host 'เปิดหน้าต่างติดตั้ง CraftCut แล้ว: วางรหัสที่ได้ทาง LINE ในหน้าต่างนั้นแล้วกด Enter · an install window is open: paste your code there'
+  Write-Host "แอป AI: อ่านความคืบหน้าที่ $St (state, step, reason, ready) · AI app: poll this file"
+  Write-Host "TADCLIP_WINDOW_OPENED status=$St log=$logW"
+  $global:LASTEXITCODE = 0; return 0
+}
+if (-not $code) {
+  $step = 'code'; Status 'waiting-for-code'   # an agent has no console to ask in; never paste the code into a chat
   # 11-25: a Windows tester pasted the installer script itself at this prompt. Read-Host took its first line (a comment)
   # and failed, and the other ~200 lines ran at the PowerShell prompt. Now: drop the rest of a many-line paste, find a
   # code anywhere in the line ("รหัส: TC1-..."), and ask again (3 tries) instead of stopping.
@@ -102,6 +179,7 @@ if (-not $code) {   # an agent has no console to ask in; never paste the code in
   Write-Host ('{0} ได้รหัส {1}… แล้ว · code received' -f [char]0x2713, $code.Substring(0, 4))
 }
 $code = Clean $code
+$step = 'check'; Status 'installing'
 
 if ($code -like 'TC1-*') {
   if ($code -cnotmatch '^TC1-[A-Z2-7]{13}$') { Fail $bad; return 1 }   # a typo never reaches the checker
@@ -137,6 +215,7 @@ try { $m = Invoke-RestMethod -Uri ($url.Substring(0, $url.LastIndexOf('/')) + '/
 catch { Fail 'ดาวน์โหลดข้อมูลรุ่นไม่ได้ ลองวางคำสั่งเดิมอีกครั้ง'; return 1 }
 if ($m.url -ne $url -or $m.sha256 -ne $sha -or $m.iv -ne $iv -or $m.ciphertext_sha256 -notmatch '^[0-9a-f]{64}$' -or $m.version -notmatch '^v[0-9][0-9A-Za-z.+-]*$') { Fail 'ข้อมูลรุ่นไม่ตรงกัน รุ่นเดิมยังอยู่ แจ้งทีมในกลุ่ม LINE'; return 1 }
 $version = $m.version; $encsha = $m.ciphertext_sha256
+$step = 'download'; Status 'installing'
 $Cache = Join-Path $env:LOCALAPPDATA 'TadClip\cache'; $cacheMade = -not (Test-Path -LiteralPath $Cache); New-Item -ItemType Directory -Force -Path $Cache | Out-Null
 $enc = Join-Path $Cache ($encsha + '.enc'); $part = Join-Path $Cache ($encsha + '.part')
 if ((Hash $enc) -ne $encsha) {
@@ -173,26 +252,35 @@ try {
     $ok = (Hash "$T\r.tgz") -eq $sha
   } catch {}
   if (-not $ok) { $cacheRejected = $true; Fail 'รหัสนี้เปิด CraftCut รุ่นนี้ไม่ได้ หรือไฟล์ดาวน์โหลดไม่ครบ รุ่นเดิมยังอยู่ แจ้งทีมในกลุ่ม LINE'; return 1 }
+  $step = 'unpack'; Status 'installing'
   New-Item -ItemType Directory -Path "$T\src" | Out-Null
   Push-Location -LiteralPath $T; try { & "$env:SystemRoot\System32\tar.exe" -xzf r.tgz -C src --exclude '._*' --exclude '*/._*' } finally { Pop-Location }
   # ._* = macOS metadata a Mac-built archive can carry; '._.' can't be copied on Windows (11-18: every paid Windows install failed on it)
-  if ($LASTEXITCODE) { Fail 'แตกไฟล์ไม่สำเร็จ รุ่นเดิมยังอยู่ ลองวางคำสั่งเดิมอีกครั้ง'; return 1 }
+  if ($LASTEXITCODE) { if (Whole "$T\src" 'ที่แตกออกมา' @()) { Fail 'แตกไฟล์ไม่สำเร็จ รุ่นเดิมยังอยู่ ลองวางคำสั่งเดิมอีกครั้ง' }; return 1 }
   if ((Get-Content -LiteralPath "$T\src\.tadclip-version" -Raw).Trim() -ne $version -or -not (Test-Path -LiteralPath "$T\src\.tadclip-paid")) { Fail 'เวอร์ชันในไฟล์ไม่ตรงกัน รุ่นเดิมยังอยู่ แจ้งทีมในกลุ่ม LINE'; return 1 }
+  if (-not (Whole "$T\src" 'ที่แตกออกมา' @())) { return 1 }   # 28 Nov: every file the package lists, before anything is copied
   $parent = Split-Path -Parent $D; New-Item -ItemType Directory -Force -Path $parent | Out-Null
+  # 28 Nov: Claude Code lists every folder in ~\.claude\skills that has a SKILL.md, so tadclip.previous-* and the stages
+  # showed up as more "tadclip" skills (an old one could load). Versions live beside it now (same disk, so each switch is
+  # one directory move); only ~\.claude\skills\tadclip is in it. This version and the one before are kept.
+  $V = Join-Path $HOME '.claude\tadclip-versions'; New-Item -ItemType Directory -Force -Path $V | Out-Null
   $journal = Join-Path $parent '.tadclip-switch'
   if ((Test-Path -LiteralPath $journal) -and -not (Test-Path -LiteralPath $D)) {
     $recovery = (Get-Content -LiteralPath $journal -Raw).Trim()
-    if ($recovery.StartsWith($D + '.previous-') -and (Test-Path -LiteralPath $recovery)) { [IO.Directory]::Move($recovery, $D) }
+    if (($recovery.StartsWith($D + '.previous-') -or $recovery.StartsWith("$V\previous-")) -and (Test-Path -LiteralPath $recovery)) { [IO.Directory]::Move($recovery, $D) }
   }
-  $stage = Join-Path $parent ('.tadclip-stage-' + [guid]::NewGuid().ToString('N'))
+  $stage = Join-Path $V ('stage-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $stage | Out-Null
-  Get-ChildItem -Force -LiteralPath "$T\src" | Copy-Item -Destination $stage -Recurse -Force
+  $step = 'copy'; Status 'installing'; $copyErr = @()
+  # each refused file is collected, not fatal: the check below names it (27 Nov: the first refusal ended it at "line 189")
+  Get-ChildItem -Force -LiteralPath "$T\src" | Copy-Item -Destination $stage -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable +copyErr
+  if (-not (Whole $stage 'ที่คัดลอก' $copyErr)) { return 1 }
   foreach ($state in @('.env','profile.json','settings.json','config.json')) {
     $old = Join-Path $D $state
     if (Test-Path -LiteralPath $old) { Copy-Item -LiteralPath $old -Destination (Join-Path $stage $state) -Force }
   }
   # Preserve downloaded media; files supplied by the new payload take priority.
-  foreach ($assets in @('music','sfx','emoji')) {
+  foreach ($assets in @('music','sfx','emoji','models')) {   # models (28 Nov): the face models; an update needs no download
     $oldAssets = Join-Path $D ('library\' + $assets)
     if (Test-Path -LiteralPath $oldAssets) {
       foreach ($file in Get-ChildItem -LiteralPath $oldAssets -Recurse -File -Force) {
@@ -206,7 +294,7 @@ try {
     }
   }
   if (Test-Path -LiteralPath $D) {
-    $prior = $D + '.previous-' + [guid]::NewGuid().ToString('N')
+    $prior = Join-Path $V ('previous-' + [guid]::NewGuid().ToString('N'))
     Set-Content -LiteralPath $journal -Value $prior -Encoding UTF8
     [IO.Directory]::Move($D, $prior)
   }
@@ -215,6 +303,7 @@ try {
   Remove-Item -LiteralPath $journal -ErrorAction SilentlyContinue
   $env:TADCLIP_SRC = "$T\src"
   if ($env:TADCLIP_DATA) { Link-Data $env:TADCLIP_DATA }
+  $step = 'setup'; Status 'installing' 'ติดตั้งเครื่องมือ ประมาณ 15-40 นาที'
   $inst = if ($env:TADCLIP_INSTALLER) { $env:TADCLIP_INSTALLER } else { Join-Path $D 'install.ps1' }
   $global:LASTEXITCODE = 0
   $result = @(Get-Content -Raw -Encoding UTF8 -LiteralPath $inst | Invoke-Expression)
@@ -222,6 +311,30 @@ try {
   if ($result.Count -and $result[-1] -is [int]) { $rc = $result[-1] }
   if ($rc) { Fail 'ติดตั้งยังไม่สำเร็จ คืนรุ่นเดิมแล้ว วางคำสั่งเดิมอีกครั้งเพื่อทำต่อ'; Blocked; return 1 }
   $success = $true
+  try {   # old layouts out of the skills folder, then keep only this version (~\.claude\skills\tadclip) and the one before
+    foreach ($x in @(Get-ChildItem -LiteralPath $parent -Force -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '.tadclip-*' -or $_.Name -like 'tadclip.previous-*' -or $_.Name -like 'tadclip.failed-*' })) {
+      if ($x.LinkType) { [IO.Directory]::Delete($x.FullName); continue }   # a junction only names a folder: the link goes
+      [IO.Directory]::Move($x.FullName, (Join-Path $V ('old-' + $x.Name.TrimStart('.') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6))))
+    }
+    foreach ($x in @(Get-ChildItem -LiteralPath $V -Force -Directory -ErrorAction SilentlyContinue)) {
+      if (($prior -and $x.FullName -eq $prior) -or $x.Name -like 'saved-*') { continue }
+      # before an old copy goes: what in it learned from the user (taste.json, styles\, people-rules, settings) and differs
+      # from the live copy is kept in saved-<name> (an update carries only .env and the settings files forward)
+      $keep = Join-Path $V ('saved-' + $x.Name)
+      $rel = @('taste.json', 'people-rules.json', 'profile.json', 'settings.json', 'config.json', '.env') + @(Get-ChildItem -LiteralPath (Join-Path $x.FullName 'styles') -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName.Substring($x.FullName.Length + 1) })
+      foreach ($r in $rel) {
+        $a = Join-Path $x.FullName $r; $b = Join-Path $D $r
+        if ((Test-Path -LiteralPath $a -PathType Leaf) -and (-not (Test-Path -LiteralPath $b) -or (Hash $a) -ne (Hash $b))) {
+          # not $t: PowerShell names are case-blind and $T is the unpack folder the finally block deletes (CI 46040894739)
+          $dst = Join-Path $keep $r; New-Item -ItemType Directory -Force -Path (Split-Path -Parent $dst) | Out-Null; Copy-Item -LiteralPath $a -Destination $dst -Force
+        }
+      }
+      Remove-Item -LiteralPath $x.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    # the newest 3 saved-* folders stay (round 2: one per old copy otherwise grows forever)
+    Get-ChildItem -LiteralPath $V -Directory -Force -Filter 'saved-*' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
+      Select-Object -Skip 3 | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+  } catch { Write-Host "หมายเหตุ: จัดรุ่นเก่าไม่สำเร็จ · note: old versions not tidied ($($_.Exception.Message))" }
   New-Item -ItemType Directory -Force -Path $Cfg | Out-Null
   if (-not (Test-Path -LiteralPath "$Cfg\code")) { Set-Content -LiteralPath "$Cfg\code" $code -Encoding ASCII }
   if (-not (Test-Path -LiteralPath "$Cfg\consent")) { Set-Content -LiteralPath "$Cfg\consent" ((Get-Date).ToUniversalTime().ToString('s') + 'Z ' + $privacy) -Encoding UTF8 }
@@ -238,22 +351,33 @@ try {
   if ($prior) { Write-Host "รุ่นก่อนยังเก็บไว้: $prior" }
   Write-Host "TADCLIP_INSTALLED=$version"
   Write-Host 'กำลังเช็กความพร้อมก่อนเรียน รอสักครู่ · checking readiness'
+  $step = 'ready'; Status 'installing'; $verdict = ''; $lines = @()
   try {
     $bash = $env:CLAUDE_CODE_GIT_BASH_PATH
     if (-not $bash) { $bash = [Environment]::GetEnvironmentVariable('CLAUDE_CODE_GIT_BASH_PATH', 'User') }
     $ready = Join-Path $D 'scripts\ready.sh'
     if (-not $bash -or -not (Test-Path -LiteralPath $bash) -or -not (Test-Path -LiteralPath $ready)) { throw 'readiness unavailable' }
-    & $bash --noprofile --norc ($ready -replace '\\', '/') --installer | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw 'readiness incomplete' }
-  } catch {
-    Write-Host "TADCLIP NOT READY · เช็กความพร้อมไม่สำเร็จ ส่งบรรทัดนี้ในกลุ่ม LINE ให้ทีมช่วย · build $version"
+    $lines = @(& $bash --noprofile --norc ($ready -replace '\\', '/') --installer | ForEach-Object { Write-Host $_; "$_" })
+  } catch {}
+  # round 2: ready.sh's own verdict line first (the specific NOT READY reason), as on a Mac; the generic line only when it
+  # printed none (a crash, no Git Bash)
+  $verdict = "$(@($lines) | Where-Object { "$_" -match '^TADCLIP (NOT READY|READY|INSTALLED)' } | Select-Object -Last 1)"
+  if (-not $verdict) {
+    $verdict = "TADCLIP NOT READY · เช็กความพร้อมไม่สำเร็จ ส่งบรรทัดนี้ในกลุ่ม LINE ให้ทีมช่วย · build $version"
+    Write-Host $verdict
     Blocked
-  }
+  } elseif ($verdict -like 'TADCLIP NOT READY*') { Blocked }
+  $step = 'done'; if ($verdict -like 'TADCLIP NOT READY*') { Status 'not-ready' '' $verdict } else { Status 'installed' '' $verdict }
   $global:LASTEXITCODE = 0
 } catch {
   # 11-18: a ClubGig editor's install stopped here with only this line, and the cause was lost. Show it and keep it.
-  $why = ("$($_.Exception.Message)" -replace '\s+', ' ').Trim(); $at = $_.InvocationInfo.ScriptLineNumber
-  Fail 'ติดตั้งไม่สำเร็จ รุ่นเดิมยังอยู่ วางคำสั่งเดิมอีกครั้งเพื่อทำต่อ'
+  # round 2: nothing in here may throw (a throw skipped Fail and left install-status.json on 'installing')
+  $why = ("$($_.Exception.Message)" -replace '\s+', ' ').Trim(); $at = try { $_.InvocationInfo.ScriptLineNumber } catch { '?' }
+  $isVirus = try { Virus $_ } catch { $false }
+  if ($isVirus) {   # Windows Security refused a file outside the copy above: name it, never ask to switch protection off
+    $tgt = "$($_.TargetObject)"; $badFile = if ($tgt) { try { Split-Path -Leaf $tgt } catch { $tgt } } else { '' }   # not $t: that is $T
+    Fail ('Windows Security บล็อกไฟล์ {0} ของ CraftCut รุ่นเดิมยังอยู่ ส่งบรรทัดนี้ให้ทีมในกลุ่ม LINE (ไม่ต้องปิดการป้องกัน ทีมจะแก้ไฟล์นั้นให้) · Windows Security blocked {0}: send this line to the team in LINE' -f $badFile)
+  } else { Fail 'ติดตั้งไม่สำเร็จ รุ่นเดิมยังอยู่ วางคำสั่งเดิมอีกครั้งเพื่อทำต่อ' }
   Write-Host "สาเหตุ · reason: $why (line $at)"
   Blocked
   if ($why -match 'being used by another process|Access to the path .* is denied|ใช้งานอยู่') {
@@ -267,8 +391,9 @@ try {
 }
 finally {
   if ($switched -and -not $success) {
-    if (Test-Path -LiteralPath $D) { [IO.Directory]::Move($D, $D + '.failed-' + [guid]::NewGuid().ToString('N')) }
-    if ($prior -and (Test-Path -LiteralPath $prior)) { [IO.Directory]::Move($prior, $D) }
+    # each step on its own: a throw here would skip putting the old version back
+    try { if (Test-Path -LiteralPath $D) { [IO.Directory]::Move($D, (Join-Path $V ('failed-' + [guid]::NewGuid().ToString('N')))) } } catch { Write-Host "  ($($_.Exception.Message))" }
+    try { if ($prior -and (Test-Path -LiteralPath $prior)) { [IO.Directory]::Move($prior, $D) } } catch { Write-Host "  รุ่นเดิมอยู่ที่ $prior · the old version is at $prior ($($_.Exception.Message))" }
   }
   if ($stage -and (Test-Path -LiteralPath $stage)) { Remove-Item -Recurse -Force -LiteralPath $stage -ErrorAction SilentlyContinue }
   Remove-Item -Recurse -Force -LiteralPath $T -ErrorAction SilentlyContinue
