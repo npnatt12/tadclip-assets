@@ -79,7 +79,7 @@ function Blocked { if ($sac -ne 1) { return }; try {
     ForEach-Object { Write-Host "Smart App Control บล็อก · blocked: $_" } } catch {} }
 $started = Get-Date
 if ($sac -eq 1 -and $env:CUTCRAFT_SAC -eq 'try') { Write-Host 'ทดสอบติดตั้งทั้งที่เปิด Smart App Control · testing with Smart App Control on' }
-elseif ($sac -eq 1) { Fail 'Windows เครื่องนี้เปิด Smart App Control อยู่ ซึ่งจะบล็อกเครื่องมือที่ CraftCut ใช้ ตอนนี้จึงยังติดตั้งไม่ได้ ทีมกำลังแก้ให้ใช้ได้โดยไม่ต้องปิด ถ้าต้องการใช้ตอนนี้: Windows Security > App & browser control > Smart App Control > Off แล้ววางบรรทัดเดิมอีกครั้ง (ปิดแล้ว Windows จะไม่บล็อกโปรแกรมที่ไม่มีลายเซ็น) · Smart App Control is on and blocks the tools CraftCut installs'; return 1 }
+elseif ($sac -eq 1) { Fail 'Windows เครื่องนี้เปิด Smart App Control อยู่ ซึ่งจะบล็อกเครื่องมือที่ CraftCut ใช้ ตอนนี้จึงยังติดตั้งไม่ได้ ทีมกำลังแก้ให้ใช้ได้โดยไม่ต้องปิด ส่งบรรทัดนี้ในกลุ่ม LINE ทีมจะแจ้งเมื่อติดตั้งได้ (ไม่ต้องปิด Smart App Control) · Smart App Control is on and blocks the tools CraftCut installs: send this line in the LINE group, the team will tell you when it works (don''t turn Smart App Control off)'; return 1 }
 if ($sac -eq 2) { Write-Host 'หมายเหตุ: Smart App Control กำลังประเมินเครื่องนี้ ถ้ามันเปิดเองภายหลัง CraftCut อาจถูกบล็อก · note: Smart App Control is evaluating this PC' }
 $D = Join-Path $HOME '.claude\skills\tadclip'
 $drive = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($HOME))
