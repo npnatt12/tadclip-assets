@@ -4,15 +4,26 @@
 # checks it, then runs the usual installer on the unpacked copy. Only macOS's own tools: curl, LibreSSL, shasum, tar.
 #   curl -fsSL <url>/install.sh | bash          or  TADCLIP_CODE=TC1-... bash install.sh
 set -euo pipefail
+# 12 Dec: 11 Dec's update died when its Terminal window closed mid-check (SIGHUP; exit 1, link put back, log cut at
+# "keys", new folder left). Closing the window no longer stops an install: it finishes, and install-status.json says how
+trap '' HUP
+# and nothing writes to the terminal itself (bash 3.2: once it is gone, writes there fail or land in other files; the
+# status file got the "installed" lines in the replay). Everything goes to a log file; tail shows it while the window is open
+if [ -t 2 ]; then
+  mkdir -p "$HOME/Library/Logs/TadClip"; OUTLOG="$HOME/Library/Logs/TadClip/install-run-$(date +%Y%m%d-%H%M%S).log"
+  exec 3>&2 >>"$OUTLOG" 2>&1
+  ( tail -n +1 -f "$OUTLOG" >&3 2>/dev/null & t=$!; while kill -0 $$ 2>/dev/null; do sleep 1; done; kill $t 2>/dev/null ) &
+  exec 3>&-
+fi
 GATE=${TADCLIP_GATE:-https://script.google.com/macros/s/AKfycbxXamYyB1J4OK5soi3HYRau9bkKvSpzZuVZzevri_w09xKLPhL6OgvE4uG8lznqbOi4/exec}          # the Apps Script web app
 META=${TADCLIP_META:-https://raw.githubusercontent.com/npnatt12/tadclip-assets/main/release.json}
 INSTALL=${TADCLIP_INSTALLER:-}                                                     # the usual installer (local in tests)
 CFG="$HOME/.config/tadclip"
-say() { printf '%s\n' "$*" >&2; }
+say() { printf '%s\n' "$*" >&2 2>/dev/null || true; }   # a closed window must not stop the install or its cleanup
 # 28 Nov: an AI app starts this install and can't see a window it opened, so every stage is also written to one small file
 # it can read: ~/.config/tadclip/install-status.json (Windows: %APPDATA%\TadClip\install-status.json, same fields).
 # Never the code. state: waiting-for-code | installing | installed | not-ready | failed
-ST="$CFG/install-status.json"; step=start; version=""; bad_file=""; manifest=""; LOGW=${TADCLIP_WINDOW_LOG:-}
+ST="$CFG/install-status.json"; step=start; version=""; bad_file=""; manifest=""; LOGW=${TADCLIP_WINDOW_LOG:-${OUTLOG:-$HOME/Library/Logs/TadClip}}   # the window's log, this run's log, or the folder the install log is in
 status() { local e; e() { printf '%s' "$1" | LC_ALL=C tr -d '\000-\037"\\'; }
   (umask 077; mkdir -p "$CFG" && printf '{"state":"%s","version":"%s","step":"%s","file":"%s","reason":"%s","manifest":"%s","log":"%s","ready":"%s","updated":"%s"}\n' \
     "$1" "$(e "$version")" "$step" "$(e "$bad_file")" "$(e "${2:-}")" "$manifest" "$(e "$LOGW")" "$(e "${3:-}")" "$(date -u +%FT%TZ)" > "$ST.tmp" && mv -f "$ST.tmp" "$ST") 2>/dev/null || true; }
@@ -42,7 +53,7 @@ whole() {   # DIR WHAT [ERRFILE CPRC]: stop, naming the first file, unless DIR h
     head -3 "$3" | sed 's/^/    /' >&2 || true
     grep -qi 'no space' "$3" && die "พื้นที่ไม่พอระหว่างคัดลอก CraftCut รุ่นเดิมยังอยู่ ลบไฟล์ที่ไม่ใช้แล้ววางคำสั่งเดิมอีกครั้ง · disk full while copying: $bad_file"
   fi
-  die "ไฟล์ของ CraftCut $2ไม่ครบ: $bad_file$([ "$n" -gt 1 ] && echo " และอีก $((n-1)) ไฟล์") รุ่นเดิมยังอยู่ วางคำสั่งเดิมอีกครั้ง ถ้ายังไม่ได้ ส่งบรรทัดนี้ในกลุ่ม LINE · package file missing or changed: $bad_file"; }
+  die "ไฟล์ของ CraftCut $2ไม่ครบ: $bad_file$([ "$n" -gt 1 ] && echo " และอีก $((n-1)) ไฟล์") รุ่นเดิมยังอยู่ วางคำสั่งเดิมอีกครั้ง ถ้ายังไม่ได้ ส่งบรรทัดนี้ให้ทีมใน LINE · package file missing or changed: $bad_file"; }
 # Check the target volume before saving credentials or downloading anything.
 mac=$(sw_vers -productVersion 2>/dev/null || true)
 [ "$(uname -sm)" = "Darwin arm64" ] && [ "${mac%%.*}" -ge 14 ] 2>/dev/null || die "เครื่องนี้ใช้ CraftCut ไม่ได้: ต้องเป็น Mac ชิป Apple (M1 ขึ้นไป) และ macOS 14 ขึ้นไป ยังไม่ได้ใช้รหัส"
@@ -109,6 +120,9 @@ if [ -z "$code" ]; then
 fi
 code=$(clean "$code")
 step=check; status installing
+# 10 Dec (Codex's test): from "installing" on, any stop says "failed", even before cleanup() takes over below (mktemp
+# failing left "installing" and an AI app polling the status file waited forever). bash 3.2's $? = 0 after set -u counts as 1
+trap 'rc=$?; [ "$rc" != 0 ] || rc=1; [ -n "${died:-}" ] || status failed "ติดตั้งยังไม่สำเร็จ (ขั้น $step, exit $rc) วางคำสั่งเดิมอีกครั้ง"; exit "$rc"' EXIT
 
 case "$code" in
   TC1-*)   # the Sheet checks it: revocable, counted
@@ -120,24 +134,28 @@ case "$code" in
     cname=$(scutil --get ComputerName 2>/dev/null || hostname 2>/dev/null || true)
     cname=$(printf '%s' "$cname" | LC_ALL=C tr -d '\000-\037"\\')   # stays valid JSON; the Sheet keeps it as text
     r=$(curl -fsSL -m 30 -H 'Content-Type: application/json' -d "{\"code\":\"$code\",\"id\":\"$cid\",\"name\":\"$cname\",\"os\":\"mac\"}" "$GATE" 2>/dev/null) ||
-      die "เชื่อมต่อระบบตรวจรหัสไม่ได้ ลองวางบรรทัดเดิมอีกครั้งในอีกสักครู่ (ถ้ายังไม่ได้ แจ้งในกลุ่ม LINE)"
+      die "เชื่อมต่อระบบตรวจรหัสไม่ได้ ลองวางบรรทัดเดิมอีกครั้งในอีกสักครู่ (ถ้ายังไม่ได้ ทักทีมใน LINE)"
     case "$r" in '{'*'"ok"'*) ;;   # Apps Script answers an HTML page when it fails (seen 12-13 Nov): not the buyer's code
-      *) die "ระบบตรวจรหัสขัดข้องชั่วคราว ลองวางบรรทัดเดิมอีกครั้งในอีกสักครู่ (ถ้ายังไม่ได้ แจ้งในกลุ่ม LINE)";; esac
+      *) die "ระบบตรวจรหัสขัดข้องชั่วคราว ลองวางบรรทัดเดิมอีกครั้งในอีกสักครู่ (ถ้ายังไม่ได้ ทักทีมใน LINE)";; esac
     case "$(json ok "$r")" in
       true) key=$(json key "$r"); iv=$(json iv "$r"); sha=$(json sha256 "$r"); url=$(json url "$r"); until=$(json until "$r");;
       *) case "$(json why "$r")" in
-           expired) die "รหัสนี้หมดอายุแล้ว (ใช้ได้ถึง $(json until "$r")) ต่ออายุได้ในกลุ่ม LINE";;
-           revoked) die "รหัสนี้ถูกยกเลิกแล้ว ติดต่อทีมในกลุ่ม LINE";;
-           norelease) die "CraftCut ยังไม่พร้อมให้ติดตั้งตอนนี้ (ทีมกำลังเตรียมรุ่นใหม่) ลองวางบรรทัดเดิมอีกครั้งในอีกสักครู่ ถ้ายังไม่ได้ แจ้งในกลุ่ม LINE";;
+           expired) die "รหัสนี้หมดอายุแล้ว (ใช้ได้ถึง $(json until "$r")) ต่ออายุได้โดยทักทีมใน LINE";;
+           revoked) die "รหัสนี้ถูกยกเลิกแล้ว ทักทีมใน LINE";;
+           norelease) die "CraftCut ยังไม่พร้อมให้ติดตั้งตอนนี้ (ทีมกำลังเตรียมรุ่นใหม่) ลองวางบรรทัดเดิมอีกครั้งในอีกสักครู่ ถ้ายังไม่ได้ ทักทีมใน LINE";;
            *) die "$bad";;
          esac;;
     esac;;
   TC2-*)   # no server: the code holds the key for its last month; earlier months come from hashing it
+    # 10 Dec: both month parts are checked before the sum below. bash 3.2 skips the rest of a multi-line case on an
+    # arithmetic error (10#TEST), so a bad code once downloaded anyway and exited 0; an empty month hashed 24,000 times
+    [[ "$code" =~ ^TC2-20[0-9]{2}(0[1-9]|1[0-2])-[0-9A-F]{64}$ ]] || die "รหัสไม่ถูกต้อง ตรวจรหัสที่ได้ทาง LINE แล้วลองใหม่"
     E=$(cut -d- -f2 <<<"$code"); raw=$(cut -d- -f3 <<<"$code")
     m=$(curl -fsSL -m 30 "$META" 2>/dev/null) || die "ดาวน์โหลดข้อมูลรุ่นไม่ได้ ลองวางบรรทัดเดิมอีกครั้ง"
     month=$(json month "$m"); iv=$(json iv "$m"); sha=$(json sha256 "$m"); url=$(json url "$m"); until="${E:0:4}-${E:4:2}"
+    [[ "$month" =~ ^20[0-9]{2}-(0[1-9]|1[0-2])$ ]] || die "ข้อมูลรุ่นไม่ครบ ลองวางบรรทัดเดิมอีกครั้งในอีกสักครู่ ถ้ายังไม่ได้ ทักทีมใน LINE"
     n=$(( (10#${E:0:4} * 12 + 10#${E:4:2}) - (10#${month:0:4} * 12 + 10#${month:5:2}) ))
-    [ "$n" -ge 0 ] || die "รหัสนี้ใช้ได้ถึง ${E:0:4}-${E:4:2} แต่ CraftCut รุ่นนี้ออกเดือน $month: ต่ออายุได้ในกลุ่ม LINE"
+    [ "$n" -ge 0 ] || die "รหัสนี้ใช้ได้ถึง ${E:0:4}-${E:4:2} แต่ CraftCut รุ่นนี้ออกเดือน $month: ต่ออายุได้โดยทักทีมใน LINE"
     k=$(tr A-F a-f <<<"$raw")
     [[ "$k" =~ ^[0-9a-f]{64}$ ]] || die "รหัสไม่ถูกต้อง ตรวจรหัสที่ได้ทาง LINE แล้วลองใหม่"
     while [ "$n" -gt 0 ]; do k=$(printf '%s' "$k" | xxd -r -p | shasum -a 256 | cut -c1-64); n=$((n - 1)); done; key=$k;;   # not seq: macOS seq 1 0 counts down
@@ -148,7 +166,7 @@ esac
 m=$(curl -fsSL -m 30 "${url%/*}/release.json" 2>/dev/null) || die "ดาวน์โหลดข้อมูลรุ่นไม่ได้ ลองวางคำสั่งเดิมอีกครั้ง"
 [ "$(json url "$m")" = "$url" ] && [ "$(json sha256 "$m")" = "$sha" ] && [ "$(json iv "$m")" = "$iv" ] || die "ข้อมูลรุ่นไม่ตรงกัน รุ่นเดิมยังอยู่ ลองวางคำสั่งเดิมอีกครั้ง"
 encsha=$(json ciphertext_sha256 "$m"); version=$(json version "$m")
-[[ "$encsha" =~ ^[0-9a-f]{64}$ ]] && [[ "$version" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] || die "ข้อมูลตรวจไฟล์ของรุ่นนี้ไม่ครบ รุ่นเดิมยังอยู่ แจ้งทีมในกลุ่ม LINE"
+[[ "$encsha" =~ ^[0-9a-f]{64}$ ]] && [[ "$version" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]] || die "ข้อมูลตรวจไฟล์ของรุ่นนี้ไม่ครบ รุ่นเดิมยังอยู่ ทักทีมใน LINE"
 step=download; status installing
 CACHE="$HOME/.cache/tadclip"; cache_made=0; [ -d "$CACHE" ] || cache_made=1; mkdir -p "$CACHE"
 enc="$CACHE/$encsha.enc"; part="$CACHE/$encsha.part"
@@ -167,17 +185,24 @@ else
   say "✓ ใช้ไฟล์ $version ที่ตรวจสอบแล้ว ไม่ต้องดาวน์โหลดซ้ำ"
 fi
 
-T=$(mktemp -d); cache_rejected=0; stage=""; prior=""; switched=0; success=0
+T=$(mktemp -d); cache_rejected=0; stage=""; prior=""; switched=0; success=0; finished=0
 cleanup() {
   rc=$?
+  # 10 Dec: bash 3.2 runs this trap with $? = 0 after a set -u stop ("key: unbound variable"): only the last line of
+  # the script counts as a finished install
+  [ "$rc" != 0 ] || [ "$finished" = 1 ] || rc=1
   [ "$rc" = 0 ] || [ -n "${died:-}" ] || status failed "ติดตั้งยังไม่สำเร็จ (ขั้น $step, exit $rc) วางคำสั่งเดิมอีกครั้ง"
   if [ "$switched" = 1 ] && [ "$success" != 1 ]; then
     [ ! -L "$D" ] || rm "$D"
     if [ -n "$prior" ] && { [ -e "$prior" ] || [ -L "$prior" ]; }; then mv "$prior" "$D"; fi
     say "ติดตั้งยังไม่สำเร็จ คืนรุ่นเดิมแล้ว วางคำสั่งเดิมอีกครั้งเพื่อทำต่อ"
+    # setup stops the app before its check and starts it only once the check passes: start the old one again
+    [ -n "${TADCLIP_NO_START:-}" ] || [ ! -f "$HOME/Library/LaunchAgents/com.tadclip.app.plist" ] ||
+      launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.tadclip.app.plist" 2>/dev/null || true
   fi
   [ -z "$stage" ] || [ "$success" = 1 ] || rm -rf "$stage"
   rm -rf "$T"
+  [ -z "${OUTLOG:-}" ] || sleep 1   # tail shows the last lines before the prompt comes back
   if [ "$cache_rejected" = 1 ] && [ "$cache_made" = 1 ]; then
     rm -f "$enc" "$part"
     rmdir "$CACHE" "$HOME/.cache" 2>/dev/null || true
@@ -189,10 +214,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 /usr/bin/openssl enc -d -aes-256-cbc -K "$key" -iv "$iv" -in "$enc" -out "$T/r.tgz" 2>/dev/null &&
   [ "$(shasum -a 256 "$T/r.tgz" | cut -c1-64)" = "$sha" ] ||
-  { cache_rejected=1; die "รหัสนี้เปิด CraftCut รุ่นนี้ไม่ได้ หรือไฟล์ดาวน์โหลดไม่ครบ รุ่นเดิมยังอยู่ แจ้งทีมในกลุ่ม LINE"; }
+  { cache_rejected=1; die "รหัสนี้เปิด CraftCut รุ่นนี้ไม่ได้ หรือไฟล์ดาวน์โหลดไม่ครบ รุ่นเดิมยังอยู่ ทักทีมใน LINE"; }
 step=unpack; status installing
 mkdir "$T/src" && tar -xzf "$T/r.tgz" -C "$T/src"
-[ "$(cat "$T/src/.tadclip-version" 2>/dev/null)" = "$version" ] && [ -f "$T/src/.tadclip-paid" ] || die "เวอร์ชันในไฟล์ไม่ตรงกัน รุ่นเดิมยังอยู่ แจ้งทีมในกลุ่ม LINE"
+[ "$(cat "$T/src/.tadclip-version" 2>/dev/null)" = "$version" ] && [ -f "$T/src/.tadclip-paid" ] || die "เวอร์ชันในไฟล์ไม่ตรงกัน รุ่นเดิมยังอยู่ ทักทีมใน LINE"
 whole "$T/src" "ที่แตกออกมา"   # 28 Nov: every file the package lists, before anything is copied
 
 parent=$(dirname "$D"); mkdir -p "$parent"
@@ -292,6 +317,7 @@ if [ -f "$D/scripts/ready.sh" ]; then
   bash "$D/scripts/ready.sh" --installer </dev/null | tee "$T/ready.out" || true   # a crashed check is a NOT READY line below, not an exit
   verdict=$(grep -E '^TADCLIP (NOT READY|READY|INSTALLED)' "$T/ready.out" | tail -1) || true
 fi
-if [ -z "$verdict" ]; then verdict="TADCLIP NOT READY · เช็กความพร้อมไม่สำเร็จ ส่งบรรทัดนี้ในกลุ่ม LINE ให้ทีมช่วย · build $version"; printf '%s\n' "$verdict"; fi
+if [ -z "$verdict" ]; then verdict="TADCLIP NOT READY · เช็กความพร้อมไม่สำเร็จ ส่งบรรทัดนี้ให้ทีมใน LINE · build $version"; printf '%s\n' "$verdict"; fi
 step=done
 case "$verdict" in "TADCLIP NOT READY"*) status not-ready "" "$verdict";; *) status installed "" "$verdict";; esac
+finished=1
